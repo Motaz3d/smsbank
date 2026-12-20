@@ -1,0 +1,39 @@
+[package]
+name = "smsbank"
+version = "0.1.0"
+edition = "2021"
+authors = ["Motaz OMARIEN"]
+license = "MIT"
+description = "Production-grade SMS banking core engine (double-entry ledger, audit trail, secure PINs) built in Rust."
+repository = "https://github.com/Motaz3d/smsbank"
+readme = "README.md"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+argon2 = "0.5"
+# Enables `OsRng` (used to generate Argon2 salts) via feature unification.
+rand_core = { version = "0.6", features = ["getrandom"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+tower-http = { version = "0.6", features = ["trace"] }
+hex = "0.4"
+sha2 = "0.10"
+dotenvy = "0.15"
+async-trait = "0.1"
+reqwest = { version = "0.12", features = ["json"], optional = true }
+
+[features]
+default = []
+# Enables the live SMS providers (Twilio / Africa's Talking) which need HTTP.
+live = ["dep:reqwest"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

@@ -1,0 +1,14 @@
+services:
+  smsbank:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: sqlite:///data/smsbank.db?mode=rwc
+      SMS_GATEWAY: mock
+      DEFAULT_COUNTRY_CODE: "+250"
+    volumes:
+      - smsbank-data:/data
+
+volumes:
+  smsbank-data:
