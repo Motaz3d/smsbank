@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>بنك SMS — محرّك مصرفي عبر الرسائل النصية</title>
+  <meta name="description" content="بنك SMS: محرّك مصرفي مكتوب بلغة Rust يتيح تحويل الأموال برسالة نصية بسيطة — بأمان عالٍ ودفتر حسابات مزدوج وسجل تدقيق غير قابل للتلاعب.">
+  <meta property="og:title" content="بنك SMS — محرّك مصرفي عبر الرسائل النصية">
+  <meta property="og:description" content="حوّل الأموال برسالة نصية. آمن، بسيط، ومفتوح المصدر.">
+  <meta property="og:type" content="website">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%2310b981'/><text x='50' y='68' font-size='56' text-anchor='middle' fill='%2306120f' font-family='sans-serif' font-weight='bold'>S</text></svg>">
+</head>
+<body>
+  <div class="bg-orbs" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+  </div>
+
+  <header class="nav" id="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">S</span>
+        <span class="brand-name">SMS Bank</span>
+      </a>
+      <nav class="nav-links" aria-label="التنقل">
+        <a href="#how">كيف يعمل</a>
+        <a href="#security">الأمان</a>
+        <a href="#commands">الأوامر</a>
+        <a href="#start">ابدأ</a>
+      </nav>
+      <a class="btn btn-ghost" href="https://github.com/Motaz3d/smsbank" target="_blank" rel="noopener">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.16-.89-1.16-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        GitHub
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ================= HERO ================= -->
+    <section class="hero container">
+      <div class="hero-copy">
+        <span class="eyebrow reveal">محرّك مصرفي مفتوح المصدر · Rust</span>
+        <h1 class="reveal">بنكك في <span class="grad">رسالة نصية</span> واحدة</h1>
+        <p class="lead reveal">
+          أرسل المال لأخيك حتى لو لم يكن معك هاتف ذكي ولا إنترنت.
+          يتحقق النظام من رمزك السري ورصيدك، ينفّذ التحويل <strong>في خطوة واحدة لا تتجزأ</strong>،
+          ويسجّله في دفتر حسابات مزدوج وسجل تدقيق لا يُعدَّل.
+        </p>
+        <div class="hero-cta reveal">
+          <a class="btn btn-primary" href="#start">جرّبه في 3 خطوات</a>
+          <a class="btn btn-ghost" href="#how">كيف يعمل؟</a>
+        </div>
+        <ul class="hero-facts reveal">
+          <li><b>24</b> اختباراً تمرّ</li>
+          <li><b>Argon2id</b> لحماية الرمز</li>
+          <li><b>MIT</b> ترخيص حر</li>
+        </ul>
+      </div>
+
+      <div class="hero-visual reveal" aria-hidden="true">
+        <div class="phone">
+          <div class="phone-top">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span class="phone-title">الرسائل</span>
+          </div>
+          <div class="chat">
+            <div class="bubble out">TRF 2500 +250700000002 1234</div>
+            <div class="bubble in">Sent 2500.00 to +250700000002.<br>New balance: 2500.00.<br>Ref: 3f2c…</div>
+            <div class="bubble out">BAL 1234</div>
+            <div class="bubble in">Your balance is 2500.00.</div>
+          </div>
+          <div class="phone-input"><span>اكتب رسالة…</span><i></i></div>
+        </div>
+        <div class="float-chip chip-1">🔐 PIN مُجزّأ</div>
+        <div class="float-chip chip-2">📒 دفتر مزدوج</div>
+        <div class="float-chip chip-3">✅ تأكيد فوري</div>
+      </div>
+    </section>
+
+    <!-- ================= HOW IT WORKS ================= -->
+    <section id="how" class="section container">
+      <header class="section-head reveal">
+        <h2>كيف تعمل <span class="grad">رحلة الرسالة</span>؟</h2>
+        <p>ستّ خطوات بسيطة — نفس ما يفعله موظف البنك، لكن تلقائياً وفي أجزاء من الثانية.</p>
+      </header>
+
+      <ol class="steps">
+        <li class="step reveal">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <h3>ترسل الرسالة</h3>
+            <p>تكتب الأمر وترسله إلى رقم البنك: <code>TRF 2500 +250700000002 1234</code>.</p>
+          </div>
+        </li>
+        <li class="step reveal">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <h3>البوابة تستقبلها</h3>
+            <p>بوابة الرسائل (Mock للتجربة، أو Twilio / Africa's Talking للإنتاج) تسلّمها للخادم.</p>
+          </div>
+        </li>
+        <li class="step reveal">
+          <span class="step-num">3</span>
+          <div class="step-body">
+            <h3>الخادم يفهمها</h3>
+            <p>المُحلِّل يقرأ الأمر: «حوّل 2500 إلى الرقم … برمز 1234».</p>
+          </div>
+        </li>
+        <li class="step reveal">
+          <span class="step-num">4</span>
+          <div class="step-body">
+            <h3>التحقق</h3>
+            <p>هل الرمز صحيح؟ هل الرصيد كافٍ؟ هل المبلغ ضمن الحدود؟ هل الحساب غير مقفل؟</p>
+          </div>
+        </li>
+        <li class="step reveal">
+          <span class="step-num">5</span>
+          <div class="step-body">
+            <h3>التنفيذ الذرّي</h3>
+            <p>يُخصم من حسابك ويُضاف لحساب المستلم <strong>معاً</strong> — إمّا ينجح الاثنان أو لا يحدث شيء.</p>
+          </div>
+        </li>
+        <li class="step reveal">
+          <span class="step-num">6</span>
+          <div class="step-body">
+            <h3>التسجيل والرد</h3>
+            <p>تُكتب العملية في الدفتر المزدوج وفي سجل التدقيق، ثم تصلك رسالة التأكيد.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- ================= SECURITY ================= -->
+    <section id="security" class="section container">
+      <header class="section-head reveal">
+        <h2>لماذا هو <span class="grad">آمن</span>؟</h2>
+        <p>الأمان ليس ميزة واحدة — بل طبقات تتكاتف.</p>
+      </header>
+
+      <div class="cards">
+        <article class="card reveal">
+          <div class="card-icon">🔐</div>
+          <h3>رمز سري مُجزّأ</h3>
+          <p>لا يُخزَّن الرمز كنصّ أبداً، بل بصمة رياضية بـ Argon2id لا يمكن عكسها.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">♻️</div>
+          <h3>لا خصم مزدوج</h3>
+          <p>كل رسالة تُعالَج مرّة واحدة فقط، حتى لو أعادت الشبكة إرسالها (Idempotency).</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">📈</div>
+          <h3>حدود ذكية</h3>
+          <p>حدّ لكل عملية، وحدّ يومي لكل حساب، قابلان للضبط.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">🚫</div>
+          <h3>قفل تلقائي</h3>
+          <p>بعد محاولات رمز خاطئة يُقفل الحساب مؤقتاً ضد التخمين.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">📒</div>
+          <h3>دفتر مزدوج</h3>
+          <p>كل خصم يقابله إيداع — مثل البنوك الحقيقية — فيمكن تدقيق كل قرش.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">🔗</div>
+          <h3>سجل تدقيق متسلسل</h3>
+          <p>كل عملية مربوطة بما قبلها ببصمة SHA-256؛ أي تعديل يكسر السلسلة.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">🧩</div>
+          <h3>رمز تأكيد (OTP)</h3>
+          <p>التحويلات الكبيرة تتطلّب رمزاً إضافياً يُرسل منفصلاً قبل التنفيذ.</p>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">⏱️</div>
+          <h3>تقييد المعدّل</h3>
+          <p>عدد محدود من الرسائل لكل رقم في نافذة زمنية — ضد الإغراق.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ================= COMMANDS / DEMO ================= -->
+    <section id="commands" class="section container">
+      <header class="section-head reveal">
+        <h2>أوامر <span class="grad">بسيطة</span></h2>
+        <p>جرّبها هنا مباشرة — هذه محاكاة تعمل في متصفحك.</p>
+      </header>
+
+      <div class="demo-grid">
+        <div class="terminal reveal">
+          <div class="terminal-bar">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span class="terminal-title">smsbank · simulator</span>
+          </div>
+          <div class="terminal-body" id="terminal" aria-live="polite">
+            <div class="line muted"># اختر أمراً من الأسفل أو اكتبه</div>
+          </div>
+          <form class="terminal-input" id="sim-form" autocomplete="off">
+            <span class="prompt">[+250700000001]&gt;</span>
+            <input id="sim-input" type="text" placeholder="اكتب أمراً… مثل BAL 1234" aria-label="أمر SMS">
+            <button type="submit" class="btn btn-primary btn-sm">إرسال</button>
+          </form>
+        </div>
+
+        <div class="cmd-list reveal">
+          <button class="cmd" data-cmd="BAL 1234">
+            <code>BAL &lt;PIN&gt;</code><span>عرض الرصيد</span>
+          </button>
+          <button class="cmd" data-cmd="TRF 2500 +250700000002 1234">
+            <code>TRF &lt;مبلغ&gt; &lt;رقم&gt; &lt;PIN&gt;</code><span>تحويل</span>
+          </button>
+          <button class="cmd" data-cmd="STMT 1234">
+            <code>STMT &lt;PIN&gt;</code><span>كشف الحساب</span>
+          </button>
+          <button class="cmd" data-cmd="JOIN Motaz 1234">
+            <code>JOIN &lt;الاسم&gt; &lt;PIN&gt;</code><span>تسجيل حساب</span>
+          </button>
+          <button class="cmd" data-cmd="PIN 1234 5678">
+            <code>PIN &lt;قديم&gt; &lt;جديد&gt;</code><span>تغيير الرمز</span>
+          </button>
+          <button class="cmd" data-cmd="HELP">
+            <code>HELP</code><span>قائمة الأوامر</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= QUICKSTART ================= -->
+    <section id="start" class="section container">
+      <header class="section-head reveal">
+        <h2>ابدأ في <span class="grad">3 خطوات</span></h2>
+        <p>يعمل فوراً بدون إنترنت ولا اشتراك ولا هاردوير (بوابة Mock).</p>
+      </header>
+
+      <div class="code-cards">
+        <div class="code-card reveal">
+          <div class="code-head"><span>1</span> استنسخ المشروع</div>
+          <pre><code>git clone https://github.com/Motaz3d/smsbank.git
+cd smsbank</code></pre>
+          <button class="copy" data-copy="git clone https://github.com/Motaz3d/smsbank.git
+cd smsbank">نسخ</button>
+        </div>
+        <div class="code-card reveal">
+          <div class="code-head"><span>2</span> أنشئ حسابات تجريبية</div>
+          <pre><code>cargo run -- seed</code></pre>
+          <button class="copy" data-copy="cargo run -- seed">نسخ</button>
+        </div>
+        <div class="code-card reveal">
+          <div class="code-head"><span>3</span> جرّب تحويلاً</div>
+          <pre><code>cargo run -- simulate \
+  --from +250700000001 \
+  --text "TRF 2500 +250700000002 1234"</code></pre>
+          <button class="copy" data-copy='cargo run -- simulate --from +250700000001 --text "TRF 2500 +250700000002 1234"'>نسخ</button>
+        </div>
+      </div>
+
+      <p class="center reveal">
+        <a class="btn btn-primary" href="https://github.com/Motaz3d/smsbank" target="_blank" rel="noopener">افتح المشروع على GitHub</a>
+        <a class="btn btn-ghost" href="https://github.com/Motaz3d/smsbank/blob/main/docs/GUIDE.md" target="_blank" rel="noopener">الدليل المبسّط</a>
+      </p>
+    </section>
+
+    <!-- ================= AUDIENCE ================= -->
+    <section class="section container">
+      <header class="section-head reveal">
+        <h2>لمن هذا <span class="grad">المشروع</span>؟</h2>
+      </header>
+      <div class="cards three">
+        <article class="card reveal">
+          <div class="card-icon">👤</div>
+          <h3>الأفراد</h3>
+          <p>تحويل، رصيد، وكشف حساب عبر رسالة نصية — متاح الآن.</p>
+          <span class="tag done">المرحلة 1</span>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">🏢</div>
+          <h3>الشركات</h3>
+          <p>حسابات أعمال، أدوار وصلاحيات، حدود أعلى، ودفعات جماعية.</p>
+          <span class="tag">المرحلة 2</span>
+        </article>
+        <article class="card reveal">
+          <div class="card-icon">🏛️</div>
+          <h3>البنوك المركزية</h3>
+          <p>تسوية بين البنوك، عملة رقمية، وتقارير تنظيمية.</p>
+          <span class="tag">اتجاه طويل المدى</span>
+        </article>
+      </div>
+
+      <div class="notice reveal" role="note">
+        <strong>⚠️ تنبيه تنظيمي:</strong>
+        تشغيل أموال حقيقية للجمهور يتطلّب كياناً مرخّصاً (بنك / مؤسسة نقود إلكترونية / مؤسسة دفع)
+        والتزام KYC/AML وتدقيقاً أمنياً خارجياً. هذا المشروع أساس تقني بمعايير إنتاجية،
+        ومسؤولية الترخيص والامتثال تقع على المشغّل لا على الكود.
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <div class="brand">
+          <span class="brand-mark">S</span>
+          <span class="brand-name">SMS Bank</span>
+        </div>
+        <p class="muted">محرّك مصرفي عبر الرسائل النصية · Rust · MIT © 2026 Motaz OMARIEN</p>
+      </div>
+      <nav class="footer-links" aria-label="روابط">
+        <a href="https://github.com/Motaz3d/smsbank" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Motaz3d/smsbank/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">البنية</a>
+        <a href="https://github.com/Motaz3d/smsbank/blob/main/docs/SECURITY.md" target="_blank" rel="noopener">الأمان</a>
+        <a href="https://github.com/Motaz3d/smsbank/blob/main/docs/API.md" target="_blank" rel="noopener">API</a>
+        <a href="https://github.com/Motaz3d/smsbank/blob/main/LICENSE" target="_blank" rel="noopener">الترخيص</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
