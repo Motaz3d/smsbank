@@ -4,6 +4,11 @@
 //! database transaction so a transfer is all-or-nothing. Every movement is
 //! recorded twice (debit + credit) in a double-entry ledger, and every
 //! security-relevant event is appended to a hash-chained audit log.
+//!
+//! Security hardening:
+//! - large transfers require an OTP confirmation (`CONFIRM <otp>`),
+//! - inbound SMS are rate-limited per phone,
+//! - each account can override the global daily limit.
 
 use std::sync::Arc;
 
@@ -13,6 +18,7 @@ use thiserror::Error;
 
 use crate::config::Config;
 use crate::domain::{format_cents, parse_command, Command, Money, Phone};
+use crate::gateway::SmsGateway;
 use crate::security;
 
 /// Phone number reserved for the internal treasury account.
@@ -50,6 +56,16 @@ pub enum ServiceError {
     Security(String),
     #[error("duplicate message reference")]
     DuplicateReference,
+    #[error("confirmation required")]
+    OtpRequired,
+    #[error("no pending transfer")]
+    OtpNotFound,
+    #[error("OTP expired")]
+    OtpExpired,
+    #[error("invalid OTP")]
+    InvalidOtp,
+    #[error("too many messages")]
+    RateLimited,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -65,6 +81,7 @@ struct AccountRow {
     kyc_status: String,
     failed_pin_attempts: i64,
     locked_until: Option<String>,
+    daily_limit_cents: Option<i64>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -78,6 +95,16 @@ struct StatementRow {
     to_phone: String,
 }
 
+#[derive(Debug, Clone, FromRow)]
+struct PendingRow {
+    id: i64,
+    to_phone: String,
+    amount_cents: i64,
+    otp_hash: String,
+    attempts: i64,
+    expires_at: String,
+}
+
 /// Public view of an account (never exposes the PIN hash).
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountView {
@@ -87,6 +114,7 @@ pub struct AccountView {
     pub balance_cents: i64,
     pub account_type: String,
     pub kyc_status: String,
+    pub daily_limit_cents: Option<i64>,
 }
 
 /// Public view of a transaction line for statements.
@@ -113,11 +141,29 @@ pub struct TransferReceipt {
 pub struct BankingService {
     pool: SqlitePool,
     config: Arc<Config>,
+    gateway: Option<Arc<dyn SmsGateway>>,
 }
 
 impl BankingService {
     pub fn new(pool: SqlitePool, config: Arc<Config>) -> Self {
-        Self { pool, config }
+        Self {
+            pool,
+            config,
+            gateway: None,
+        }
+    }
+
+    /// Construct a service that can deliver OTP messages through `gateway`.
+    pub fn with_gateway(
+        pool: SqlitePool,
+        config: Arc<Config>,
+        gateway: Arc<dyn SmsGateway>,
+    ) -> Self {
+        Self {
+            pool,
+            config,
+            gateway: Some(gateway),
+        }
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -215,6 +261,30 @@ impl BankingService {
         self.statement(acct.id, limit).await
     }
 
+    /// Admin: set (or clear) a per-account daily outgoing limit.
+    pub async fn set_daily_limit(
+        &self,
+        phone: &Phone,
+        limit: Option<Money>,
+    ) -> Result<AccountView, ServiceError> {
+        let acct = self.get_account_by_phone(phone).await?;
+        let limit_cents = limit.map(|m| m.cents());
+        sqlx::query("UPDATE accounts SET daily_limit_cents = ?, updated_at = ? WHERE id = ?")
+            .bind(limit_cents)
+            .bind(now_rfc3339())
+            .bind(acct.id)
+            .execute(&self.pool)
+            .await?;
+        self.audit(
+            "daily_limit_set",
+            Some(phone.as_str()),
+            &format!("daily_limit_cents={limit_cents:?}"),
+        )
+        .await?;
+        let acct = self.get_account_by_phone(phone).await?;
+        Ok(to_account_view(&acct))
+    }
+
     /// Admin operation: credit an account from the treasury (used for seeding
     /// and by the REST API). `reference` must be unique.
     pub async fn deposit(
@@ -264,7 +334,7 @@ impl BankingService {
     /// Process one inbound SMS and return the reply text.
     ///
     /// Idempotent on `external_id`: the same gateway message is never
-    /// processed twice.
+    /// processed twice. Also enforces the per-phone rate limit.
     pub async fn handle_inbound(&self, from: &Phone, text: &str, external_id: &str) -> String {
         match self.get_cached_response(external_id).await {
             Ok(Some(cached)) => return cached,
@@ -273,6 +343,12 @@ impl BankingService {
                 tracing::error!(error = %e, "idempotency lookup failed");
                 return "Internal error. Please try again later.".to_string();
             }
+        }
+
+        if let Err(e) = self.check_rate_limit(from).await {
+            let reply = self.error_reply(e);
+            let _ = self.store_response(external_id, &reply).await;
+            return reply;
         }
 
         let reply = match self.process(from, text, external_id).await {
@@ -309,6 +385,16 @@ impl BankingService {
             },
             Command::Transfer { amount, to, pin } => {
                 let receipt = self.transfer(from, &to, amount, &pin, external_id).await?;
+                Ok(format!(
+                    "Sent {} to {}. New balance: {}. Ref: {}",
+                    format_cents(receipt.amount_cents),
+                    receipt.to_phone,
+                    format_cents(receipt.from_balance_cents),
+                    receipt.reference_id
+                ))
+            }
+            Command::Confirm { otp } => {
+                let receipt = self.confirm_otp(from, &otp).await?;
                 Ok(format!(
                     "Sent {} to {}. New balance: {}. Ref: {}",
                     format_cents(receipt.amount_cents),
@@ -360,7 +446,8 @@ impl BankingService {
     // Core operations
     // ------------------------------------------------------------------
 
-    /// Execute a transfer between two accounts.
+    /// Execute a transfer between two accounts. Large transfers require an
+    /// OTP confirmation and return [`ServiceError::OtpRequired`].
     pub async fn transfer(
         &self,
         from_phone: &Phone,
@@ -404,7 +491,10 @@ impl BankingService {
             .await?
             .ok_or(ServiceError::AccountNotFound)?;
 
-        // Daily outgoing limit.
+        // Daily outgoing limit: per-account override or the global default.
+        let daily_limit = sender
+            .daily_limit_cents
+            .unwrap_or(self.config.daily_limit_cents);
         let today_start = today_start_rfc3339();
         let outgoing: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions
@@ -415,9 +505,17 @@ impl BankingService {
         .bind(&today_start)
         .fetch_one(&mut *tx)
         .await?;
-        if outgoing + amount.cents() > self.config.daily_limit_cents {
+        if outgoing + amount.cents() > daily_limit {
             tx.rollback().await?;
             return Err(ServiceError::ExceedsDailyLimit);
+        }
+
+        // Large transfers require an OTP confirmation step.
+        if self.otp_required(amount.cents()) {
+            tx.rollback().await?;
+            self.create_pending_transfer(from_phone, sender.id, to_phone, amount.cents())
+                .await?;
+            return Err(ServiceError::OtpRequired);
         }
 
         let now = now_rfc3339();
@@ -458,6 +556,123 @@ impl BankingService {
             amount_cents: amount.cents(),
             from_balance_cents: from_balance,
             to_phone: to_phone.to_string(),
+        })
+    }
+
+    /// Confirm a pending large transfer with its OTP.
+    pub async fn confirm_otp(
+        &self,
+        phone: &Phone,
+        otp: &str,
+    ) -> Result<TransferReceipt, ServiceError> {
+        let mut tx = self.pool.begin().await?;
+
+        let account = Self::find_account_in_tx(&mut tx, phone)
+            .await?
+            .ok_or(ServiceError::AccountNotFound)?;
+        if account.account_type == "treasury" {
+            return Err(ServiceError::AccountNotFound);
+        }
+
+        let pending = sqlx::query_as::<_, PendingRow>(
+            "SELECT * FROM pending_transfers
+             WHERE account_id = ? AND status = 'pending'
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(account.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ServiceError::OtpNotFound)?;
+
+        if is_lock_expired(&pending.expires_at)? {
+            sqlx::query("UPDATE pending_transfers SET status = 'expired' WHERE id = ?")
+                .bind(pending.id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Err(ServiceError::OtpExpired);
+        }
+
+        let otp_ok = security::verify_pin(otp, &pending.otp_hash)
+            .map_err(|e| ServiceError::Security(e.to_string()))?;
+        if !otp_ok {
+            let attempts = pending.attempts + 1;
+            if attempts >= self.config.otp_max_attempts {
+                sqlx::query(
+                    "UPDATE pending_transfers SET status = 'cancelled', attempts = ? WHERE id = ?",
+                )
+                .bind(attempts)
+                .bind(pending.id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query("UPDATE pending_transfers SET attempts = ? WHERE id = ?")
+                    .bind(attempts)
+                    .bind(pending.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            return Err(ServiceError::InvalidOtp);
+        }
+
+        let recipient = sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts WHERE phone = ?")
+            .bind(&pending.to_phone)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ServiceError::AccountNotFound)?;
+
+        // Re-check the daily limit at confirmation time.
+        let daily_limit = account
+            .daily_limit_cents
+            .unwrap_or(self.config.daily_limit_cents);
+        let today_start = today_start_rfc3339();
+        let outgoing: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions
+             WHERE from_account_id = ? AND kind = 'transfer'
+               AND status = 'completed' AND created_at >= ?",
+        )
+        .bind(account.id)
+        .bind(&today_start)
+        .fetch_one(&mut *tx)
+        .await?;
+        if outgoing + pending.amount_cents > daily_limit {
+            tx.rollback().await?;
+            return Err(ServiceError::ExceedsDailyLimit);
+        }
+
+        sqlx::query("UPDATE pending_transfers SET status = 'completed' WHERE id = ?")
+            .bind(pending.id)
+            .execute(&mut *tx)
+            .await?;
+
+        let now = now_rfc3339();
+        let reference = format!("otp-{}", pending.id);
+        let (from_balance, _to_balance, _tx_id) = Self::apply_transfer(
+            &mut tx,
+            account.id,
+            recipient.id,
+            pending.amount_cents,
+            &reference,
+            "transfer",
+            &now,
+        )
+        .await?;
+
+        Self::append_audit(
+            &mut tx,
+            "transfer_otp_confirmed",
+            Some(phone.as_str()),
+            &format!("ref={reference} amount_cents={}", pending.amount_cents),
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(TransferReceipt {
+            reference_id: reference,
+            amount_cents: pending.amount_cents,
+            from_balance_cents: from_balance,
+            to_phone: pending.to_phone,
         })
     }
 
@@ -535,7 +750,7 @@ impl BankingService {
     ) -> Result<Vec<TransactionView>, ServiceError> {
         let rows: Vec<StatementRow> = sqlx::query_as::<_, StatementRow>(
             "SELECT t.reference_id, t.amount_cents, t.status, t.created_at,
-                    t.from_account_id, t.to_account_id,
+                    t.from_account_id,
                     fa.phone AS from_phone, ta.phone AS to_phone
              FROM transactions t
              JOIN accounts fa ON fa.id = t.from_account_id
@@ -721,6 +936,98 @@ impl BankingService {
         Ok(())
     }
 
+    fn otp_required(&self, amount_cents: i64) -> bool {
+        self.config.otp_threshold_cents > 0 && amount_cents >= self.config.otp_threshold_cents
+    }
+
+    /// Create a pending transfer, store its hashed OTP, and deliver the OTP
+    /// through the gateway (if one is configured).
+    async fn create_pending_transfer(
+        &self,
+        sender_phone: &Phone,
+        account_id: i64,
+        to_phone: &Phone,
+        amount_cents: i64,
+    ) -> Result<(), ServiceError> {
+        let otp = generate_otp();
+        let otp_hash =
+            security::hash_pin(&otp).map_err(|e| ServiceError::Security(e.to_string()))?;
+        let now = chrono::Utc::now();
+        let expires_at = (now + chrono::Duration::seconds(self.config.otp_ttl_secs)).to_rfc3339();
+
+        let mut tx = self.pool.begin().await?;
+        // Supersede any earlier pending transfer for this account.
+        sqlx::query(
+            "UPDATE pending_transfers SET status = 'superseded'
+             WHERE account_id = ? AND status = 'pending'",
+        )
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO pending_transfers
+               (account_id, to_phone, amount_cents, otp_hash, attempts, expires_at, status, created_at)
+             VALUES (?, ?, ?, ?, 0, ?, 'pending', ?)",
+        )
+        .bind(account_id)
+        .bind(to_phone.as_str())
+        .bind(amount_cents)
+        .bind(&otp_hash)
+        .bind(&expires_at)
+        .bind(now.to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+        Self::append_audit(
+            &mut tx,
+            "otp_requested",
+            Some(sender_phone.as_str()),
+            &format!("account_id={account_id} amount_cents={amount_cents}"),
+        )
+        .await?;
+        tx.commit().await?;
+
+        if let Some(gw) = &self.gateway {
+            let minutes = (self.config.otp_ttl_secs / 60).max(1);
+            let message =
+                format!("SMS Bank: your confirmation code is {otp}. It expires in {minutes} min.");
+            if let Err(e) = gw.send(sender_phone, &message).await {
+                tracing::error!(error = %e, "failed to send OTP SMS");
+            }
+        }
+        Ok(())
+    }
+
+    /// Sliding-window per-phone rate limit. Records the message if allowed.
+    async fn check_rate_limit(&self, phone: &Phone) -> Result<(), ServiceError> {
+        if self.config.rate_limit_max <= 0 {
+            return Ok(());
+        }
+        let window_start = (chrono::Utc::now()
+            - chrono::Duration::seconds(self.config.rate_limit_window_secs))
+        .to_rfc3339();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM rate_limit_events WHERE phone = ? AND created_at >= ?",
+        )
+        .bind(phone.as_str())
+        .bind(&window_start)
+        .fetch_one(&self.pool)
+        .await?;
+        if count >= self.config.rate_limit_max {
+            return Err(ServiceError::RateLimited);
+        }
+        sqlx::query("INSERT INTO rate_limit_events (phone, created_at) VALUES (?, ?)")
+            .bind(phone.as_str())
+            .bind(now_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        let _ = sqlx::query("DELETE FROM rate_limit_events WHERE phone = ? AND created_at < ?")
+            .bind(phone.as_str())
+            .bind(&window_start)
+            .execute(&self.pool)
+            .await;
+        Ok(())
+    }
+
     async fn get_cached_response(&self, external_id: &str) -> Result<Option<String>, sqlx::Error> {
         sqlx::query_scalar("SELECT response FROM processed_messages WHERE external_id = ?")
             .bind(external_id)
@@ -894,6 +1201,16 @@ impl BankingService {
                 format!("Invalid command. {msg}. Send HELP for usage.")
             }
             ServiceError::DuplicateReference => "This message was already processed.".to_string(),
+            ServiceError::OtpRequired => {
+                "Confirmation required. An OTP was sent to your phone; reply CONFIRM <code>."
+                    .to_string()
+            }
+            ServiceError::OtpNotFound => "No pending transfer to confirm.".to_string(),
+            ServiceError::OtpExpired => "OTP expired. Please start the transfer again.".to_string(),
+            ServiceError::InvalidOtp => "Invalid OTP.".to_string(),
+            ServiceError::RateLimited => {
+                "Too many messages. Please wait and try again.".to_string()
+            }
             other @ (ServiceError::Database(_)
             | ServiceError::Security(_)
             | ServiceError::Internal(_)) => {
@@ -912,6 +1229,7 @@ fn to_account_view(a: &AccountRow) -> AccountView {
         balance_cents: a.balance_cents,
         account_type: a.account_type.clone(),
         kyc_status: a.kyc_status.clone(),
+        daily_limit_cents: a.daily_limit_cents,
     }
 }
 
@@ -919,11 +1237,20 @@ fn help_text() -> String {
     "SMS Bank commands:\n\
      JOIN <name> <pin> - register\n\
      TRF <amount> <phone> <pin> - transfer\n\
+     CONFIRM <otp> - confirm a large transfer\n\
      BAL <pin> - balance\n\
      STMT <pin> - statement\n\
      PIN <old> <new> - change PIN\n\
      HELP - this help"
         .to_string()
+}
+
+fn generate_otp() -> String {
+    use rand_core::{OsRng, RngCore};
+    let mut buf = [0u8; 4];
+    OsRng.fill_bytes(&mut buf);
+    let n = u32::from_le_bytes(buf) % 1_000_000;
+    format!("{:06}", n)
 }
 
 fn now_rfc3339() -> String {
@@ -938,7 +1265,7 @@ fn today_start_rfc3339() -> String {
 
 fn is_lock_expired(locked_until: &str) -> Result<bool, ServiceError> {
     let until = chrono::DateTime::parse_from_rfc3339(locked_until)
-        .map_err(|e| ServiceError::Internal(format!("bad locked_until timestamp: {e}")))?
+        .map_err(|e| ServiceError::Internal(format!("bad timestamp: {e}")))?
         .with_timezone(&chrono::Utc);
     Ok(chrono::Utc::now() >= until)
 }

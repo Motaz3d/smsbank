@@ -27,6 +27,8 @@ pub enum Command {
         to: Phone,
         pin: String,
     },
+    /// `CONFIRM <otp>` — confirm a large transfer that requires an OTP.
+    Confirm { otp: String },
     /// `BAL <pin>` — show balance.
     Balance { pin: String },
     /// `STMT <pin>` — show recent transactions.
@@ -68,6 +70,17 @@ pub fn parse_command(input: &str, default_cc: &str) -> Result<Command, CommandEr
             let to = Phone::parse(tokens[2], default_cc)?;
             let pin = tokens[3].to_string();
             Ok(Command::Transfer { amount, to, pin })
+        }
+        "CONFIRM" => {
+            if tokens.len() != 2 {
+                return Err(CommandError::BadArgs {
+                    command: "CONFIRM".into(),
+                    reason: "usage: CONFIRM <otp>".into(),
+                });
+            }
+            Ok(Command::Confirm {
+                otp: tokens[1].to_string(),
+            })
         }
         "BAL" => {
             if tokens.len() != 2 {
@@ -150,12 +163,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_change_pin() {
+    fn parses_change_pin_and_confirm() {
         assert_eq!(
             parse_command("PIN 1234 5678", "+250").unwrap(),
             Command::ChangePin {
                 old_pin: "1234".into(),
                 new_pin: "5678".into()
+            }
+        );
+        assert_eq!(
+            parse_command("CONFIRM 123456", "+250").unwrap(),
+            Command::Confirm {
+                otp: "123456".into()
             }
         );
     }
@@ -175,5 +194,9 @@ mod tests {
             Err(CommandError::BadArgs { .. })
         ));
         assert!(parse_command("TRF abc +250700000002 1234", "+250").is_err());
+        assert!(matches!(
+            parse_command("CONFIRM", "+250"),
+            Err(CommandError::BadArgs { .. })
+        ));
     }
 }

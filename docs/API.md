@@ -33,7 +33,8 @@ Response:
 ```
 
 `external_id` is the idempotency key. Sending the same `external_id` twice
-returns the cached reply without re-executing the command.
+returns the cached reply without re-executing the command. Inbound messages are
+also rate-limited per phone.
 
 ## Accounts
 
@@ -54,7 +55,8 @@ Create an account.
   "balance": "0.00",
   "balance_cents": 0,
   "account_type": "individual",
-  "kyc_status": "pending"
+  "kyc_status": "pending",
+  "daily_limit_cents": null
 }
 ```
 
@@ -92,6 +94,17 @@ Authenticated statement lookup.
 ]
 ```
 
+### `POST /api/v1/accounts/daily-limit`
+
+Admin: set or clear a per-account daily outgoing limit. Omit `limit` (or send
+`null`) to fall back to the global default.
+
+```json
+{ "phone": "+250700000001", "limit": "1000" }
+```
+
+`200 OK` → updated `AccountView`.
+
 ## Transfers
 
 ### `POST /api/v1/transfers`
@@ -106,7 +119,7 @@ Authenticated statement lookup.
 }
 ```
 
-`200 OK`:
+`200 OK` (small transfer):
 
 ```json
 {
@@ -117,16 +130,38 @@ Authenticated statement lookup.
 }
 ```
 
+`202 Accepted` (large transfer — OTP required):
+
+```json
+{
+  "status": "otp_required",
+  "message": "Confirmation required. An OTP was sent to the sender's phone; confirm it to complete the transfer."
+}
+```
+
+### `POST /api/v1/transfers/confirm`
+
+Confirm a pending large transfer with the OTP that was sent to the sender.
+
+```json
+{ "phone": "+250700000001", "otp": "123456" }
+```
+
+`200 OK` → same shape as a completed transfer.
+
 ## Status codes
 
 | Code | Meaning |
 |---|---|
 | `200` | Success |
 | `201` | Account created |
-| `400` | Bad input / invalid PIN / limits / self-transfer |
+| `202` | OTP required to confirm the transfer |
+| `400` | Bad input / invalid PIN / invalid or expired OTP / limits / self-transfer |
 | `404` | Account not found |
 | `409` | Account already exists / duplicate reference |
 | `423` | Account locked |
+| `429` | Rate limited (too many messages) |
+| `428` | Precondition required (OTP confirmation needed) |
 | `500` | Internal error |
 
 ## Demo with curl

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use smsbank::config::{Config, GatewayKind};
 use smsbank::domain::{Money, Phone};
+use smsbank::gateway::{MockGateway, SmsGateway};
 use smsbank::service::BankingService;
 
 fn test_config() -> Config {
@@ -17,6 +18,12 @@ fn test_config() -> Config {
         statement_limit: 5,
         max_pin_attempts: 3,
         lock_duration_secs: 900,
+        // High thresholds so the base tests do not trigger OTP / rate limiting.
+        otp_threshold_cents: 10_000 * 100,
+        otp_ttl_secs: 300,
+        otp_max_attempts: 3,
+        rate_limit_max: 1000,
+        rate_limit_window_secs: 60,
         twilio_account_sid: None,
         twilio_auth_token: None,
         twilio_from: None,
@@ -27,10 +34,24 @@ fn test_config() -> Config {
 }
 
 async fn setup() -> BankingService {
+    setup_with(test_config()).await
+}
+
+async fn setup_with(config: Config) -> BankingService {
     let pool = smsbank::db::connect_and_migrate("sqlite::memory:")
         .await
         .expect("connect in-memory db");
-    BankingService::new(pool, Arc::new(test_config()))
+    BankingService::new(pool, Arc::new(config))
+}
+
+async fn setup_with_gateway(config: Config) -> (BankingService, Arc<MockGateway>) {
+    let pool = smsbank::db::connect_and_migrate("sqlite::memory:")
+        .await
+        .expect("connect in-memory db");
+    let gateway = Arc::new(MockGateway::default());
+    let gateway_dyn: Arc<dyn SmsGateway> = gateway.clone();
+    let service = BankingService::with_gateway(pool, Arc::new(config), gateway_dyn);
+    (service, gateway)
 }
 
 fn phone(s: &str) -> Phone {
@@ -42,6 +63,15 @@ async fn fund(svc: &BankingService, p: &str, amount: &str) {
     let amt = Money::parse(amount).unwrap();
     let reference = format!("fund-{}", uuid::Uuid::new_v4());
     svc.deposit(&ph, amt, &reference).await.unwrap();
+}
+
+fn extract_otp(message: &str) -> String {
+    message
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_digit()))
+        .find(|t| t.len() == 6 && t.chars().all(|c| c.is_ascii_digit()))
+        .expect("OTP code in message")
+        .to_string()
 }
 
 #[tokio::test]
@@ -239,4 +269,123 @@ async fn audit_log_is_hash_chained() {
             "each prev_hash must equal the previous entry_hash"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Security hardening: OTP, rate limiting, per-account daily limit
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn otp_required_for_large_transfer() {
+    let mut cfg = test_config();
+    cfg.otp_threshold_cents = 1000 * 100; // 1000 units
+    let (svc, gw) = setup_with_gateway(cfg).await;
+
+    let alice = phone("+250700000001");
+    let bob = phone("+250700000002");
+    svc.register(&alice, "Alice", "1234").await.unwrap();
+    svc.register(&bob, "Bob", "1234").await.unwrap();
+    fund(&svc, "+250700000001", "5000").await;
+
+    // 2500 >= 1000 -> confirmation required.
+    let reply = svc
+        .handle_inbound(&alice, "TRF 2500 +250700000002 1234", "otp-1")
+        .await;
+    assert!(reply.contains("Confirmation required"), "reply: {reply}");
+    // Nothing moved yet.
+    assert_eq!(
+        svc.get_account(&alice).await.unwrap().balance_cents,
+        5000 * 100
+    );
+    assert_eq!(svc.get_account(&bob).await.unwrap().balance_cents, 0);
+
+    // The OTP was delivered separately through the gateway.
+    let sent = gw.sent_messages();
+    let otp = extract_otp(&sent.last().expect("otp sms").1);
+
+    let confirm = svc
+        .handle_inbound(&alice, &format!("CONFIRM {otp}"), "otp-2")
+        .await;
+    assert!(confirm.contains("Sent 2500.00"), "confirm: {confirm}");
+
+    assert_eq!(
+        svc.get_account(&alice).await.unwrap().balance_cents,
+        2500 * 100
+    );
+    assert_eq!(
+        svc.get_account(&bob).await.unwrap().balance_cents,
+        2500 * 100
+    );
+}
+
+#[tokio::test]
+async fn wrong_otp_rejected() {
+    let mut cfg = test_config();
+    cfg.otp_threshold_cents = 1000 * 100;
+    let (svc, gw) = setup_with_gateway(cfg).await;
+
+    let alice = phone("+250700000001");
+    let bob = phone("+250700000002");
+    svc.register(&alice, "Alice", "1234").await.unwrap();
+    svc.register(&bob, "Bob", "1234").await.unwrap();
+    fund(&svc, "+250700000001", "5000").await;
+
+    let _ = svc
+        .handle_inbound(&alice, "TRF 2500 +250700000002 1234", "w-1")
+        .await;
+    let sent = gw.sent_messages();
+    let real = extract_otp(&sent.last().expect("otp sms").1);
+    let wrong = if real == "000000" { "111111" } else { "000000" };
+
+    let reply = svc
+        .handle_inbound(&alice, &format!("CONFIRM {wrong}"), "w-2")
+        .await;
+    assert!(reply.contains("Invalid OTP"), "reply: {reply}");
+    assert_eq!(
+        svc.get_account(&alice).await.unwrap().balance_cents,
+        5000 * 100
+    );
+    assert_eq!(svc.get_account(&bob).await.unwrap().balance_cents, 0);
+}
+
+#[tokio::test]
+async fn rate_limit_enforced() {
+    let mut cfg = test_config();
+    cfg.rate_limit_max = 3;
+    cfg.rate_limit_window_secs = 60;
+    let svc = setup_with(cfg).await;
+    let alice = phone("+250700000001");
+    svc.register(&alice, "Alice", "1234").await.unwrap();
+
+    for i in 0..3 {
+        let reply = svc.handle_inbound(&alice, "HELP", &format!("rl-{i}")).await;
+        assert!(reply.contains("SMS Bank commands"), "msg {i}: {reply}");
+    }
+    let reply = svc.handle_inbound(&alice, "HELP", "rl-4").await;
+    assert!(reply.contains("Too many messages"), "reply: {reply}");
+}
+
+#[tokio::test]
+async fn per_account_daily_limit_overrides_global() {
+    let svc = setup().await;
+    let alice = phone("+250700000001");
+    let bob = phone("+250700000002");
+    svc.register(&alice, "Alice", "1234").await.unwrap();
+    svc.register(&bob, "Bob", "1234").await.unwrap();
+    fund(&svc, "+250700000001", "5000").await;
+
+    // Lower Alice's daily limit to 1000 units (global default is 5000).
+    svc.set_daily_limit(&alice, Some(Money::parse("1000").unwrap()))
+        .await
+        .unwrap();
+
+    let r1 = svc
+        .handle_inbound(&alice, "TRF 1000 +250700000002 1234", "pl-1")
+        .await;
+    assert!(r1.contains("Sent"), "r1: {r1}");
+
+    let r2 = svc
+        .handle_inbound(&alice, "TRF 1 +250700000002 1234", "pl-2")
+        .await;
+    assert!(r2.contains("daily limit"), "r2: {r2}");
 }

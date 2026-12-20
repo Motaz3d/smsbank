@@ -11,7 +11,9 @@ address, and what still needs to be done before handling real money.
 | **PIN format check** | `security/pin.rs` | Weak PINs (must be 4–6 digits). |
 | **PIN lockout** | `service/banking.rs` | Online PIN brute force (default: 3 attempts → locked 900s). |
 | **Per-transaction limit** | `service/banking.rs` | Oversized single transfers (`MAX_TRANSFER`). |
-| **Daily limit** | `service/banking.rs` | Draining an account over many small transfers (`DAILY_LIMIT`). |
+| **Daily limit (global + per-account)** | `service/banking.rs` | Draining an account over many small transfers (`DAILY_LIMIT`, or an account override). |
+| **OTP confirmation for large transfers** | `service/banking.rs` | Unauthorized or accidental large transfers (code sent separately, expires, attempts limited). |
+| **Rate limiting per phone** | `service/banking.rs` | SMS flooding / abuse (`RATE_LIMIT_MAX` per window). |
 | **Idempotency** | `processed_messages` + unique `reference_id` | Double-charging from gateway retries. |
 | **Atomic transfers** | single DB transaction | Partial/corrupted state on crash. |
 | **Conditional debit** | `WHERE balance >= amount` | Race-condition overdrafts. |
@@ -20,11 +22,22 @@ address, and what still needs to be done before handling real money.
 | **Secrets from env** | `config.rs` / `.env.example` | Credentials committed to git. |
 | **Treasury login blocked** | `service/banking.rs` | Logging into the internal treasury account. |
 
+## How the OTP flow works
+
+1. `TRF` with `amount >= OTP_THRESHOLD` verifies the PIN and limits first.
+2. A pending transfer is stored with a **hashed** 6-digit OTP and an expiry.
+3. The OTP is delivered to the sender's phone through the configured gateway.
+4. `CONFIRM <code>` checks the hash, the expiry and the attempt counter, then
+   executes the transfer atomically (re-checking the daily limit and balance).
+5. A newer `TRF` supersedes any earlier pending transfer.
+
+The plaintext OTP is never stored and never included in the sender's reply.
+
 ## Threat model notes
 
 - **SMS is not encrypted.** Messages travel in cleartext through carriers. This
-  is why the PIN is only one factor and why limits, lockout and audit matter.
-  For real money, add OTP / USSD / app-based confirmation for large transfers.
+  is why the PIN is only one factor and why OTP, limits, lockout and audit matter.
+  For real money, prefer OTP via a separate channel (app / hardware token).
 - **Sender spoofing.** SMS sender IDs can be spoofed in some networks. A real
   deployment should verify the MSISDN at the gateway and treat inbound SMS as
   untrusted input (the parser already does).
@@ -37,8 +50,8 @@ address, and what still needs to be done before handling real money.
 - [ ] Run behind TLS (reverse proxy or `rustls`) and terminate TLS only at trusted hops.
 - [ ] Replace SQLite with PostgreSQL and enable replication + point-in-time recovery.
 - [ ] Store signing keys / secrets in an HSM or secret manager, not `.env`.
-- [ ] Add OTP (second factor) for transfers above a threshold.
-- [ ] Add per-phone rate limiting at the edge.
+- [ ] Deliver OTP through an independent channel (app, hardware token, voice).
+- [ ] Add per-phone rate limiting at the edge as well as in-app.
 - [ ] Implement KYC/AML checks and sanctions screening before activating accounts.
 - [ ] Enable tamper-evident log shipping to an append-only store.
 - [ ] Schedule an independent security audit and penetration test.

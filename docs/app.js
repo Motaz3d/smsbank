@@ -109,8 +109,8 @@
       const value = parseFloat(amount);
       if (Number.isNaN(value) || value <= 0) return { kind: "err", body: "Invalid amount." };
       if (value > 5000) return { kind: "err", body: "Amount exceeds the per-transaction limit." };
-      // Demo: large transfers require OTP confirmation.
-      if (value >= 2000) {
+      // Demo: large transfers require OTP confirmation (matches OTP_THRESHOLD=3000).
+      if (value >= 3000) {
         return {
           kind: "ok",
           body:

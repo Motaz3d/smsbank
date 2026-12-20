@@ -27,7 +27,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/accounts", post(api::create_account))
         .route("/api/v1/accounts/balance", post(api::balance))
         .route("/api/v1/accounts/statement", post(api::statement))
+        .route("/api/v1/accounts/daily-limit", post(api::set_daily_limit))
         .route("/api/v1/transfers", post(api::transfer))
+        .route("/api/v1/transfers/confirm", post(api::confirm))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)
 }

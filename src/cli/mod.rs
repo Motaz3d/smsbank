@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::db;
 use crate::domain::{Money, Phone};
-use crate::gateway::{build_gateway, SmsGateway};
+use crate::gateway::{build_gateway, MockGateway, SmsGateway};
 use crate::handlers::{build_router, AppState};
 use crate::service::{BankingService, ServiceError};
 
@@ -70,8 +70,12 @@ pub async fn run(cli: Cli, config: Config) -> Result<(), Box<dyn std::error::Err
 
 async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::connect_and_migrate(&config.database_url).await?;
-    let service = Arc::new(BankingService::new(pool, Arc::new(config.clone())));
     let gateway: Arc<dyn SmsGateway> = Arc::from(build_gateway(&config)?);
+    let service = Arc::new(BankingService::with_gateway(
+        pool,
+        Arc::new(config.clone()),
+        gateway.clone(),
+    ));
     let state = AppState { service, gateway };
 
     let router = build_router(state);
@@ -119,11 +123,19 @@ async fn simulate(
     id: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::connect_and_migrate(&config.database_url).await?;
-    let service = BankingService::new(pool, Arc::new(config.clone()));
+    let gateway = Arc::new(MockGateway::default());
+    let gateway_dyn: Arc<dyn SmsGateway> = gateway.clone();
+    let service = BankingService::with_gateway(pool, Arc::new(config.clone()), gateway_dyn);
+
     let phone = Phone::parse(from, &config.default_country_code)?;
     let external_id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let reply = service.handle_inbound(&phone, text, &external_id).await;
     println!("{reply}");
+
+    // Show any messages the gateway delivered separately (e.g. OTP codes).
+    for (to, message) in gateway.sent_messages() {
+        println!("(SMS to {to}): {message}");
+    }
     Ok(())
 }
 
@@ -132,7 +144,9 @@ async fn repl(
     default_from: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::connect_and_migrate(&config.database_url).await?;
-    let service = BankingService::new(pool, Arc::new(config.clone()));
+    let gateway = Arc::new(MockGateway::default());
+    let gateway_dyn: Arc<dyn SmsGateway> = gateway.clone();
+    let service = BankingService::with_gateway(pool, Arc::new(config.clone()), gateway_dyn);
 
     let from = match default_from {
         Some(f) => f,
@@ -154,6 +168,7 @@ async fn repl(
          Type a command (e.g. `BAL 1234`), `/from <phone>` to switch sender, or `quit`."
     );
 
+    let mut seen_outbound = 0usize;
     loop {
         print!("[{}] > ", phone);
         io::stdout().flush()?;
@@ -182,6 +197,12 @@ async fn repl(
         let external_id = Uuid::new_v4().to_string();
         let reply = service.handle_inbound(&phone, text, &external_id).await;
         println!("{reply}");
+
+        let sent = gateway.sent_messages();
+        for (to, message) in sent.iter().skip(seen_outbound) {
+            println!("(SMS to {to}): {message}");
+        }
+        seen_outbound = sent.len();
     }
     Ok(())
 }

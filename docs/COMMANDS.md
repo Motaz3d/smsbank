@@ -28,6 +28,28 @@ TRF 2500 +250700000002 1234
 - `phone` accepts international (`+250700000002`) or local (`0700000002`).
 - Possible errors: `Insufficient funds.`, `Invalid PIN.`, `Amount exceeds the per-transaction limit.`, `Amount exceeds the daily limit.`, `Cannot transfer to the same account.`
 
+### Large transfers → OTP
+
+If `amount >= OTP_THRESHOLD` (default **3000**), the transfer is **not executed
+immediately**. Instead:
+
+```
+TRF 4000 +250700000002 1234
+→ Confirmation required. An OTP was sent to your phone; reply CONFIRM <code>.
+```
+
+A 6-digit code is sent separately to the sender's phone (through the gateway).
+Reply with it:
+
+```
+CONFIRM 123456
+→ Sent 4000.00 to +250700000002. New balance: 1000.00. Ref: otp-3
+```
+
+- The code expires after `OTP_TTL_SECS` (default 300s).
+- After `OTP_MAX_ATTEMPTS` (default 3) wrong codes the pending transfer is cancelled.
+- A new `TRF` supersedes any earlier pending transfer.
+
 ## `BAL <pin>`
 
 ```
@@ -64,6 +86,7 @@ HELP
 → SMS Bank commands:
   JOIN <name> <pin> - register
   TRF <amount> <phone> <pin> - transfer
+  CONFIRM <otp> - confirm a large transfer
   BAL <pin> - balance
   STMT <pin> - statement
   PIN <old> <new> - change PIN
@@ -76,3 +99,5 @@ HELP
   `LOCK_DURATION_SECS` (default 900s). A correct PIN clears the counter.
 - Re-sending the same message (same gateway message id) returns the cached
   reply and never charges twice.
+- Inbound messages are rate-limited per phone (`RATE_LIMIT_MAX` per
+  `RATE_LIMIT_WINDOW_SECS`, default 10 per 60s).

@@ -6,11 +6,14 @@
 - [x] Atomic transfers with double-entry ledger
 - [x] Idempotent inbound SMS handling
 - [x] Per-transaction and daily limits, PIN lockout
+- [x] OTP confirmation for large transfers
+- [x] Per-phone rate limiting
+- [x] Per-account daily limit override
 - [x] Hash-chained audit log
 - [x] Mock SMS gateway + CLI simulator (zero setup)
 - [x] REST API + SMS webhook
 - [x] Unit + integration tests
-- [x] Docker, CI, bilingual docs
+- [x] Docker, CI, bilingual docs, editorial landing page
 
 ## Phase 2 — Business & production
 
@@ -18,8 +21,7 @@
 - [ ] Bulk / batch payments and scheduled transfers
 - [ ] PostgreSQL backend with replication and point-in-time recovery
 - [ ] KYC/AML workflow and account activation states
-- [ ] OTP / second factor for large transfers
-- [ ] Per-phone rate limiting at the edge
+- [ ] OTP delivery via an independent channel (app / hardware token / voice)
 - [ ] Metrics (Prometheus) and structured audit shipping
 - [ ] Backup, restore and disaster-recovery runbooks
 
